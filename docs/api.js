@@ -57,6 +57,7 @@ window.makeApi = function (cfg) {
     },
 
     async notify(fid, kind, extra) { try { await sb.functions.invoke('notify', { body: { family_id: fid, kind, extra } }); } catch (e) { } },
+    async vapidKey() { const r = await sb.functions.invoke('notify', { body: { action: 'key' } }); if (r.error) throw new Error(r.error.message); return r.data.publicKey; },
     async savePush(memberId, sub) { const j = sub.toJSON(); ok(await sb.from('push_subscriptions').upsert({ member_id: memberId, endpoint: j.endpoint, keys: j.keys }, { onConflict: 'endpoint' })); },
     listen(fid, onChange) {
       const ch = sb.channel('fam-' + fid);

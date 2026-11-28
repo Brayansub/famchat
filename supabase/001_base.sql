@@ -1,8 +1,5 @@
 -- FamChat · banco de dados base (vale para qualquer escopo)
--- Cole tudo no Supabase: menu "SQL Editor" > "New query" > colar > "Run".
 -- Cada família só enxerga os próprios dados (regras "RLS" no fim do arquivo).
-
-create extension if not exists pgcrypto;
 
 -- ---------- FAMÍLIAS E PESSOAS ----------
 create table if not exists families (
@@ -128,7 +125,9 @@ declare fid uuid;
 begin
   if auth.uid() is null then raise exception 'precisa entrar'; end if;
   insert into families(name) values (fam_name) returning id into fid;
+  perform set_config('famchat.internal', 'on', true);
   insert into members(family_id, user_id, name, role, is_admin) values (fid, auth.uid(), my_name, 'resp', true);
+  perform set_config('famchat.internal', 'off', true);
   insert into messages(family_id, kind, body) values (fid, 'system', 'FamChat da ' || fam_name || ' criado por ' || my_name || '. Esta conversa nunca trava.');
   return fid;
 end $$;
@@ -140,7 +139,7 @@ declare c text; fid uuid;
 begin
   select family_id into fid from members where id = mid;
   if not is_resp(fid) then raise exception 'só responsável'; end if;
-  c := upper(substr(encode(gen_random_bytes(6), 'hex'), 1, 6));
+  c := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
   insert into access_codes(code, member_id) values (c, mid);
   return c;
 end $$;
@@ -155,7 +154,9 @@ begin
    where code = upper(trim(c)) and used_at is null and expires_at > now();
   if mid is null then raise exception 'código inválido ou vencido'; end if;
   -- código novo do responsável pode religar um celular trocado ou formatado
+  perform set_config('famchat.internal', 'on', true);
   update members set user_id = auth.uid() where id = mid returning family_id into fid;
+  perform set_config('famchat.internal', 'off', true);
   update access_codes set used_at = now() where code = upper(trim(c));
   insert into messages(family_id, kind, body)
     select family_id, 'system', name || ' entrou no FamChat.' from members where id = mid;
@@ -220,3 +221,28 @@ begin
 end $$;
 drop trigger if exists kid_task_guard on tasks;
 create trigger kid_task_guard before update on tasks for each row execute function kid_task_guard();
+
+-- Ninguém muda o próprio papel (ex.: filho virar responsável) nem se liga a outra conta.
+create or replace function member_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if current_setting('famchat.internal', true) = 'on' then return new; end if;
+  if tg_op = 'INSERT' then
+    new.user_id := null;  -- só entra no app pelo código
+    return new;
+  end if;
+  if new.family_id is distinct from old.family_id then raise exception 'não pode mudar de família'; end if;
+  if new.user_id is distinct from old.user_id and new.user_id is not null then raise exception 'use o código de acesso'; end if;
+  if not is_resp(old.family_id) and (new.role, new.is_admin) is distinct from (old.role, old.is_admin) then
+    raise exception 'só responsável muda o papel';
+  end if;
+  return new;
+end $$;
+drop trigger if exists member_guard on members;
+create trigger member_guard before insert or update on members for each row execute function member_guard();
+
+-- Ninguém sem login chama as funções; as de gatilho não são chamadas diretamente.
+revoke execute on function create_family(text,text), is_resp(uuid), kid_task_guard(), make_access_code(uuid), member_guard(), my_family_ids(), my_member_id(uuid), redeem_access_code(text) from public, anon;
+revoke execute on function kid_task_guard(), member_guard() from authenticated;
+grant execute on function create_family(text,text), is_resp(uuid), make_access_code(uuid), my_family_ids(), my_member_id(uuid), redeem_access_code(text) to authenticated;
+revoke all on access_codes from anon, authenticated;

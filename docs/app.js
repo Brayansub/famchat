@@ -334,7 +334,7 @@
     const ok = await safe(async () => {
       if (await Notification.requestPermission() !== 'granted') throw new Error('Você não permitiu os avisos');
       const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(window.FAMCHAT_CONFIG.VAPID_PUBLIC_KEY) });
+      const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(await api.vapidKey()) });
       await api.savePush(S.me.id, sub); return true;
     }, 'Avisos ligados!');
     if (ok) { localStorage.setItem('famchat-push', S.me.id); render(); }

@@ -21,13 +21,21 @@ Deno.serve(async (req) => {
     const admin = createClient(url, service);
     const { data: u } = await admin.auth.getUser(jwt);
     if (!u?.user) return new Response("sem login", { status: 401, headers: cors });
-    const { family_id, kind, extra } = await req.json();
+    const body = await req.json();
+    // chaves dos avisos: criadas aqui mesmo na primeira vez e guardadas só no banco
+    let { data: sec } = await admin.from("app_secrets").select("name,value").in("name", ["vapid_public", "vapid_private"]);
+    if (!sec || sec.length < 2) {
+      const g = webpush.generateVAPIDKeys();
+      await admin.from("app_secrets").upsert([{ name: "vapid_public", value: g.publicKey }, { name: "vapid_private", value: g.privateKey }]);
+      sec = [{ name: "vapid_public", value: g.publicKey }, { name: "vapid_private", value: g.privateKey }];
+    }
+    const k = Object.fromEntries(sec.map((r) => [r.name, r.value]));
+    if (body.action === "key") return new Response(JSON.stringify({ publicKey: k.vapid_public }), { headers: { ...cors, "Content-Type": "application/json" } });
+    const { family_id, kind, extra } = body;
     if (!TEXTS[kind]) return new Response("tipo inválido", { status: 400, headers: cors });
     // quem chamou precisa ser da família
     const { data: me } = await admin.from("members").select("id,name").eq("family_id", family_id).eq("user_id", u.user.id).maybeSingle();
     if (!me) return new Response("não é da família", { status: 403, headers: cors });
-    const { data: sec } = await admin.from("app_secrets").select("name,value").in("name", ["vapid_public", "vapid_private"]);
-    const k = Object.fromEntries((sec || []).map((r) => [r.name, r.value]));
     webpush.setVapidDetails("mailto:avisos@famchat.app", k.vapid_public, k.vapid_private);
     // SOS vai para todos; o resto, só para os responsáveis
     let q = admin.from("members").select("id").eq("family_id", family_id).neq("id", me.id);
@@ -36,8 +44,8 @@ Deno.serve(async (req) => {
     const ids = (targets || []).map((t) => t.id);
     if (!ids.length) return new Response(JSON.stringify({ sent: 0 }), { headers: { ...cors, "Content-Type": "application/json" } });
     const { data: subs } = await admin.from("push_subscriptions").select("*").in("member_id", ids);
-    const [title, body] = TEXTS[kind](me.name, typeof extra === "string" ? extra.slice(0, 120) : "");
-    const payload = JSON.stringify({ title, body, tag: kind === "sos" ? "sos" : kind + "-" + me.id, urgent: kind === "sos" });
+    const [title, text] = TEXTS[kind](me.name, typeof extra === "string" ? extra.slice(0, 120) : "");
+    const payload = JSON.stringify({ title, body: text, tag: kind === "sos" ? "sos" : kind + "-" + me.id, urgent: kind === "sos" });
     let sent = 0;
     for (const s of subs || []) {
       try { await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: kind === "sos" ? 3600 : 43200, urgency: kind === "sos" ? "high" : "normal" }); sent++; }
