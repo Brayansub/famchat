@@ -29,6 +29,10 @@
   function nice(e) {
     const m = String(e && e.message || e);
     if (/Invalid login/i.test(m)) return 'E-mail ou senha errados.';
+    if (m === 'CONFIRMAR' || /not confirmed/i.test(m)) return 'Conta criada, mas o Supabase pediu confirmação por e-mail. Abra seu e-mail e toque no link, ou desligue "Confirm email" no Supabase.';
+    if (/Anonymous sign-ins are disabled/i.test(m)) return 'A entrada por código ainda não foi ligada no Supabase ("Allow anonymous sign-ins").';
+    if (/Signups not allowed|signup.*disabled/i.test(m)) return 'Criar conta está desligado no Supabase.';
+    if (/rate limit/i.test(m)) return 'Muitas tentativas seguidas. Espere alguns minutos e tente de novo.';
     if (/already registered/i.test(m)) return 'Este e-mail já tem conta. Use "Entrar".';
     if (/Password should be/i.test(m)) return 'A senha precisa ter pelo menos 6 letras ou números.';
     if (/código inválido|vencido/i.test(m)) return 'Código inválido ou vencido. Peça um novo para seu responsável.';
@@ -109,30 +113,52 @@
   }
   function screenLogin() {
     S.loginMode = S.loginMode || 'resp';
+    const mode = S.loginMode;
     $('#app').innerHTML = `<div class="center px stack">
       <div class="logo">${ICON.home}</div><h1>FamChat</h1>
       <p class="lead">A conversa e a rotina da família, num lugar seguro.</p>
-      <div class="seg" role="group" aria-label="Quem é você"><button data-lm="resp" aria-pressed="${S.loginMode === 'resp'}">Sou responsável</button><button data-lm="code" aria-pressed="${S.loginMode === 'code'}">Tenho um código</button></div>
-      ${S.loginMode === 'resp' ? `<form class="card stack" id="fLogin">
-        <label for="em">E-mail</label><input id="em" type="email" autocomplete="email" required>
-        <label for="pw">Senha</label><input id="pw" type="password" autocomplete="current-password" minlength="6" required>
+      <div class="seg" role="group" aria-label="Quem é você"><button data-lm="resp" aria-pressed="${mode !== 'code'}">Sou responsável</button><button data-lm="code" aria-pressed="${mode === 'code'}">Tenho um código</button></div>
+      ${mode === 'code' ? `<form class="card stack" id="fCode" novalidate>
+        <p class="small muted" style="margin:0">Seu responsável gera o código no celular dele, na aba Família.</p>
+        <label for="cd">Código</label><input id="cd" autocapitalize="characters" autocomplete="one-time-code" maxlength="8" style="font-size:24px;letter-spacing:.2em;text-transform:uppercase">
         <button class="btn" type="submit">Entrar</button>
-        <button class="btn ghost" type="button" id="bSignup">Criar conta nova</button>
-      </form>` : `<form class="card stack" id="fCode">
-        <p class="small muted" style="margin:0">Seu responsável gera o código no celular dele, em Família.</p>
-        <label for="cd">Código</label><input id="cd" autocapitalize="characters" autocomplete="one-time-code" maxlength="8" required style="font-size:24px;letter-spacing:.2em;text-transform:uppercase">
-        <button class="btn" type="submit">Entrar</button>
+      </form>` : `<form class="card stack" id="fAuth" novalidate>
+        <h2 style="font-size:19px">${mode === 'novo' ? 'Criar conta nova' : 'Entrar'}</h2>
+        <label for="em">E-mail</label><input id="em" type="email" autocomplete="email" inputmode="email">
+        <label for="pw">Senha ${mode === 'novo' ? '<span class="small muted">(pelo menos 6 letras ou números)</span>' : ''}</label><input id="pw" type="password" autocomplete="${mode === 'novo' ? 'new-password' : 'current-password'}">
+        ${mode === 'novo' ? '<label for="pw2">Repita a senha</label><input id="pw2" type="password" autocomplete="new-password">' : ''}
+        <button class="btn" type="submit">${mode === 'novo' ? 'Criar minha conta' : 'Entrar'}</button>
+        <button class="linkbtn" type="button" id="bSwap">${mode === 'novo' ? 'Já tenho conta: entrar' : 'Não tenho conta: criar conta nova'}</button>
       </form>`}
     </div>`;
     document.querySelectorAll('[data-lm]').forEach(b => b.onclick = () => { S.loginMode = b.dataset.lm; screenLogin(); });
-    const fl = $('#fLogin');
-    if (fl) {
-      fl.onsubmit = async e => { e.preventDefault(); await safe(() => api.signIn($('#em').value.trim(), $('#pw').value)); boot(); };
-      $('#bSignup').onclick = async () => { if (!fl.reportValidity()) return; await safe(() => api.signUp($('#em').value.trim(), $('#pw').value)); boot(); };
-    }
+    const sw = $('#bSwap'); if (sw) sw.onclick = () => { S.loginMode = mode === 'novo' ? 'resp' : 'novo'; screenLogin(); };
+    const fa = $('#fAuth');
+    if (fa) fa.onsubmit = async e => {
+      e.preventDefault();
+      const em = $('#em').value.trim(), pw = $('#pw').value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { toast('Escreva um e-mail válido, como nome@gmail.com'); return; }
+      if (pw.length < 6) { toast('A senha precisa ter pelo menos 6 letras ou números'); return; }
+      if (mode === 'novo') {
+        if (pw !== $('#pw2').value) { toast('As duas senhas não estão iguais'); return; }
+        const r = await safe(async () => {
+          await api.signUp(em, pw);
+          if (!(await api.session())) {
+            try { await api.signIn(em, pw); }
+            catch (x) { if (/confirm/i.test(x.message)) throw new Error('CONFIRMAR'); throw x; }
+          }
+          return true;
+        });
+        if (r) boot();
+        return;
+      }
+      const r = await safe(() => api.signIn(em, pw).then(() => true));
+      if (r) boot();
+    };
     const fc = $('#fCode');
     if (fc) fc.onsubmit = async e => {
       e.preventDefault(); const code = $('#cd').value.trim();
+      if (code.length < 6) { toast('Digite o código inteiro'); return; }
       const r = await safe(async () => { if (!(await api.session())) await api.anon(); return api.redeem(code); });
       if (r) { localStorage.setItem('famchat-fid', r); boot(); }
     };
